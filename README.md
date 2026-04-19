@@ -8,12 +8,14 @@ A terminal user interface for managing OpenVPN3 connections on Linux.
 
 ## Features
 
-- **Profile Management** - Save and organize your `.ovpn` configuration files with friendly names
-- **Session Control** - Connect, disconnect, and monitor active VPN sessions
-- **Live Statistics** - View real-time connection stats (bytes in/out, packets, tunnel IP)
-- **Path Autocomplete** - Tab-completion when adding new profiles
+- **Profile Management** - Save, edit, filter, and organize `.ovpn` configuration files with friendly names
+- **Import from openvpn3** - One-keystroke import of configs already known to `openvpn3 configs-list`
+- **Session Control** - Connect, disconnect, pause, resume, reconnect, and monitor active VPN sessions
+- **Live Statistics** - Auto-refreshing connection stats with real tunnel IP (v4/v6), device, remote, bytes/packets
+- **Live Logs** - Stream `openvpn3 log` events for the selected session inside the TUI
+- **Path Autocomplete** - Tab-completion when adding new profiles, with selection retained across keystrokes
 - **Duplicate Prevention** - Prevents connecting to the same VPN twice
-- **Theme Support** - Integrates with [Omarchy](https://omarchy.org/) themes with hot-reload
+- **Theme Support** - Integrates with [Omarchy](https://omarchy.org/) themes *and* reacts to direct edits of `theme.toml`, with hot-reload
 - **Waybar Integration** - Optional status indicator for your bar
 
 ## Screenshots
@@ -24,9 +26,9 @@ Profiles  Sessions
 
 > Work VPN [connected]
   Home Server
-  Client VPN
+  Client VPN (managed)
 
-tab: switch view • j/k: navigate • enter: connect • a: add • d: delete • r: refresh • q: quit
+tab: switch • j/k: nav • enter: connect • a: add • e: edit • i: import • /: filter • d: delete • r: refresh • q: quit
 ```
 
 ## Installation
@@ -34,7 +36,7 @@ tab: switch view • j/k: navigate • enter: connect • a: add • d: delete �
 ### Prerequisites
 
 - [OpenVPN3 Linux](https://openvpn.net/cloud-docs/openvpn-3-client-for-linux/) installed and configured
-- Go 1.21+ (for building from source)
+- Go 1.25+ (for building from source)
 
 ### Build from source
 
@@ -62,16 +64,38 @@ openvpn3-tui
 
 ### Keybindings
 
+Global:
+
 | Key | Action |
 |-----|--------|
 | `Tab` | Switch between Profiles and Sessions |
-| `j` / `k` or `↑` / `↓` | Navigate list |
-| `Enter` | Connect (profiles) / Show stats (sessions) |
-| `a` | Add new profile |
-| `d` | Delete profile / Disconnect session |
-| `s` | Show session statistics |
+| `j` / `k` or `↓` / `↑` | Navigate list |
 | `r` | Refresh sessions |
-| `q` | Quit |
+| `q` / `Ctrl+C` | Quit |
+
+Profiles view:
+
+| Key | Action |
+|-----|--------|
+| `Enter` | Connect to selected profile |
+| `a` | Add new profile (path + friendly name) |
+| `e` | Edit selected profile (pre-filled) |
+| `i` | Import configs known to `openvpn3 configs-list` |
+| `/` | Filter profiles by name (Esc clears) |
+| `d` | Delete profile (with confirmation) |
+
+Sessions view:
+
+| Key | Action |
+|-----|--------|
+| `Enter` / `s` | Show statistics for selected session |
+| `p` | Pause session |
+| `P` | Resume paused session |
+| `R` | Reconnect (disconnect + reconnect) |
+| `l` | Open live log stream (Esc / `l` to close, `c` to clear) |
+| `d` | Disconnect session (with confirmation) |
+
+Profile lists auto-scroll to keep the selection in view on short terminals, and status/error messages self-expire after a few seconds.
 
 ### Adding Profiles
 
@@ -81,6 +105,26 @@ openvpn3-tui
 4. The profile is saved and ready to use
 
 Profiles are stored in `~/.config/openvpn3-tui/config.json`.
+
+### Editing Profiles
+
+Press `e` on a profile to edit its path and/or name. The add flow is pre-filled with the current values.
+
+### Importing from openvpn3
+
+If you've already used `openvpn3 config-import …` outside the TUI, press `i` on the Profiles view. Every known config that isn't already a profile is added as a *managed* profile (rendered with a `(managed)` suffix). Managed profiles reference openvpn3's own storage by name rather than a filesystem path, so they remain valid even after you remove the original `.ovpn` file.
+
+### Filtering
+
+Press `/` to filter profiles by name. Typing updates the list live; `Enter` keeps the filter applied, `Esc` clears it.
+
+### Session actions
+
+From the Sessions view, you can `p` pause, `P` resume, `R` reconnect (disconnect+reconnect), or `l` open a live log stream that tails `openvpn3 log` events for the selected session.
+
+### Auth-gated profiles
+
+This TUI cannot supply interactive credentials (username/password, MFA, web auth). Connect attempts time out after 30 seconds with a clear error if openvpn3 is waiting for input. For profiles that require interactive auth, start the session via a browser login or run `openvpn3 session-start` directly; once the session is established the TUI can manage it normally.
 
 ## Theme Support
 
@@ -106,6 +150,8 @@ warning = "#f9e2af"
 error = "#f38ba8"
 muted = "#585b70"
 ```
+
+Direct edits to `~/.config/openvpn3-tui/theme.toml` are picked up live — no restart needed.
 
 ### Omarchy Integration
 
@@ -227,6 +273,7 @@ openvpn3-tui/
 - [Lipgloss](https://github.com/charmbracelet/lipgloss) - Styling
 - [Bubbles](https://github.com/charmbracelet/bubbles) - TUI components
 - [fsnotify](https://github.com/fsnotify/fsnotify) - File watching for theme hot-reload
+- [BurntSushi/toml](https://github.com/BurntSushi/toml) - Theme parsing
 
 ## License
 

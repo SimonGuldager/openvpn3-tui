@@ -6,10 +6,13 @@ import (
 	"path/filepath"
 )
 
-// Profile represents a saved VPN configuration
+// Profile represents a saved VPN configuration. When Managed is true the
+// Path holds an openvpn3-managed configuration name (or D-Bus path) rather
+// than a filesystem .ovpn path — openvpn3 owns the actual config content.
 type Profile struct {
-	Name string `json:"name"`
-	Path string `json:"path"`
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Managed bool   `json:"managed,omitempty"`
 }
 
 // Config holds the application configuration
@@ -87,6 +90,12 @@ func (c *Config) AddProfile(name, path string) {
 	c.Profiles = append(c.Profiles, Profile{Name: name, Path: path})
 }
 
+// AddManagedProfile adds a profile that references an openvpn3-managed
+// configuration (by name or D-Bus path) rather than a filesystem path.
+func (c *Config) AddManagedProfile(name, configRef string) {
+	c.Profiles = append(c.Profiles, Profile{Name: name, Path: configRef, Managed: true})
+}
+
 // RemoveProfile removes a profile by index
 func (c *Config) RemoveProfile(index int) {
 	if index >= 0 && index < len(c.Profiles) {
@@ -94,10 +103,16 @@ func (c *Config) RemoveProfile(index int) {
 	}
 }
 
-// ValidateProfiles checks if profile files exist and returns validity status
-func (c *Config) ValidateProfiles() map[int]bool {
-	valid := make(map[int]bool)
+// ValidateProfiles checks if profile files exist and returns a slice parallel
+// to Profiles indicating validity. Managed profiles reference openvpn3's own
+// storage and are assumed valid (openvpn3 will error clearly if they aren't).
+func (c *Config) ValidateProfiles() []bool {
+	valid := make([]bool, len(c.Profiles))
 	for i, p := range c.Profiles {
+		if p.Managed {
+			valid[i] = true
+			continue
+		}
 		_, err := os.Stat(p.Path)
 		valid[i] = err == nil
 	}

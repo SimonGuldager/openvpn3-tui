@@ -3,15 +3,21 @@ package openvpn
 import (
 	"bufio"
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
 // Session represents an active OpenVPN3 session
 type Session struct {
 	Path        string
-	ConfigName  string
+	ConfigName  string // display name, basename without .ovpn
+	ConfigPath  string // full config path as reported by openvpn3
 	Created     string
 	Owner       string
 	Status      string
@@ -21,13 +27,10 @@ type Session struct {
 
 // SessionStats holds statistics for a session
 type SessionStats struct {
-	BytesIn      string
-	BytesOut     string
-	PacketsIn    string
-	PacketsOut   string
-	TunnelIP     string
-	TunnelIPv6   string
-	Connected    string
+	BytesIn    string
+	BytesOut   string
+	PacketsIn  string
+	PacketsOut string
 }
 
 // Client wraps the openvpn3 CLI commands
@@ -38,14 +41,78 @@ func NewClient() *Client {
 	return &Client{}
 }
 
-// ListSessions returns all active VPN sessions
-func (c *Client) ListSessions() ([]Session, error) {
-	cmd := exec.Command("openvpn3", "sessions-list")
-	output, err := cmd.Output()
+// run executes an openvpn3 command and returns stdout. On failure, stderr is
+// folded into the returned error so callers get a usable diagnostic.
+func run(args ...string) ([]byte, error) {
+	return runCtx(context.Background(), args...)
+}
+
+// runCtx is run bound to a context — use it for operations that may block on
+// interactive input (session-start on auth-user-pass profiles).
+func runCtx(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "openvpn3", args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return nil, fmt.Errorf("timed out (openvpn3 may be waiting for interactive auth — this profile likely needs credentials the TUI can't yet supply)")
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		if msg != "" {
+			return nil, fmt.Errorf("%w: %s", err, msg)
+		}
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}
+
+// Config describes an openvpn3-managed configuration profile.
+type Config struct {
+	Name string
+	Path string // D-Bus path
+}
+
+// ListConfigs returns the configurations known to openvpn3 (those previously
+// imported with `openvpn3 config-import`). Uses --json (supported since v1).
+func (c *Client) ListConfigs() ([]Config, error) {
+	output, err := run("configs-list", "--json")
 	if err != nil {
 		return nil, err
 	}
+	return parseConfigsList(output)
+}
 
+func parseConfigsList(output []byte) ([]Config, error) {
+	trimmed := bytes.TrimSpace(output)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("{}")) {
+		return nil, nil
+	}
+	var raw map[string]struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return nil, fmt.Errorf("parsing configs-list json: %w", err)
+	}
+	out := make([]Config, 0, len(raw))
+	for path, entry := range raw {
+		if entry.Name == "" {
+			continue
+		}
+		out = append(out, Config{Name: entry.Name, Path: path})
+	}
+	return out, nil
+}
+
+// ListSessions returns all active VPN sessions
+func (c *Client) ListSessions() ([]Session, error) {
+	output, err := run("sessions-list")
+	if err != nil {
+		return nil, err
+	}
 	return parseSessionsList(output), nil
 }
 
@@ -58,50 +125,48 @@ func parseSessionsList(output []byte) []Session {
 	for scanner.Scan() {
 		line := scanner.Text()
 
-		// Skip separator lines
 		if strings.HasPrefix(strings.TrimSpace(line), "---") {
 			continue
 		}
 
-		// Parse key-value pairs - handle multiple fields on same line
-		// Format: "     Key: Value                    Key2: Value2"
 		if strings.Contains(line, "Path:") {
 			if current != nil {
 				sessions = append(sessions, *current)
 			}
 			current = &Session{}
 			current.Path = extractValue(line, "Path:")
-		} else if current != nil {
-			if strings.Contains(line, "Created:") {
-				current.Created = extractValue(line, "Created:")
-				// Also check for PID on same line (we don't need it but it's there)
+			continue
+		}
+		if current == nil {
+			continue
+		}
+
+		if strings.Contains(line, "Created:") {
+			current.Created = extractValue(line, "Created:")
+		}
+		if strings.Contains(line, "Owner:") {
+			current.Owner = extractValue(line, "Owner:")
+		}
+		if strings.Contains(line, "Device:") {
+			current.Device = extractValue(line, "Device:")
+		}
+		if strings.Contains(line, "Config name:") {
+			raw := extractValue(line, "Config name:")
+			if idx := strings.Index(raw, "(Config not available)"); idx != -1 {
+				raw = strings.TrimSpace(raw[:idx])
 			}
-			if strings.Contains(line, "Owner:") {
-				current.Owner = extractValue(line, "Owner:")
+			current.ConfigPath = raw
+			display := raw
+			if lastSlash := strings.LastIndex(display, "/"); lastSlash != -1 {
+				display = display[lastSlash+1:]
 			}
-			if strings.Contains(line, "Device:") {
-				current.Device = extractValue(line, "Device:")
-			}
-			if strings.Contains(line, "Config name:") {
-				configName := extractValue(line, "Config name:")
-				// Remove "(Config not available)" suffix if present
-				if idx := strings.Index(configName, "(Config not available)"); idx != -1 {
-					configName = strings.TrimSpace(configName[:idx])
-				}
-				// Extract just the filename from the path
-				if lastSlash := strings.LastIndex(configName, "/"); lastSlash != -1 {
-					configName = configName[lastSlash+1:]
-				}
-				// Remove .ovpn extension for cleaner display
-				configName = strings.TrimSuffix(configName, ".ovpn")
-				current.ConfigName = configName
-			}
-			if strings.Contains(line, "Connected to:") {
-				current.ConnectedTo = extractValue(line, "Connected to:")
-			}
-			if strings.Contains(line, "Status:") {
-				current.Status = extractValue(line, "Status:")
-			}
+			current.ConfigName = strings.TrimSuffix(display, ".ovpn")
+		}
+		if strings.Contains(line, "Connected to:") {
+			current.ConnectedTo = extractValue(line, "Connected to:")
+		}
+		if strings.Contains(line, "Status:") {
+			current.Status = extractValue(line, "Status:")
 		}
 	}
 
@@ -112,128 +177,180 @@ func parseSessionsList(output []byte) []Session {
 	return sessions
 }
 
-// extractValue extracts the value after a key from a line
-// Handles lines with multiple key:value pairs
+// extractValue extracts the value after a key from a line. The openvpn3 output
+// packs multiple "Key: Value" pairs on the same line separated by whitespace,
+// so we stop the value at the next "Capital...:" token.
 func extractValue(line, key string) string {
 	idx := strings.Index(line, key)
 	if idx == -1 {
 		return ""
 	}
-
-	// Get everything after the key
 	rest := line[idx+len(key):]
 
-	// Find where this value ends (either at next key or end of line)
-	// Look for pattern of multiple spaces followed by a capital letter and colon
-	value := rest
-	for i := 0; i < len(rest)-1; i++ {
-		if rest[i] == ' ' && i > 0 {
-			// Check if we're at a new field (spaces followed by Key:)
-			trimmed := strings.TrimLeft(rest[i:], " ")
-			if len(trimmed) > 0 && trimmed[0] >= 'A' && trimmed[0] <= 'Z' {
-				if colonIdx := strings.Index(trimmed, ":"); colonIdx > 0 && colonIdx < 20 {
-					value = rest[:i]
-					break
-				}
-			}
+	for i := 0; i < len(rest); i++ {
+		if rest[i] != ' ' || i == 0 {
+			continue
+		}
+		trimmed := strings.TrimLeft(rest[i:], " ")
+		if len(trimmed) == 0 || trimmed[0] < 'A' || trimmed[0] > 'Z' {
+			continue
+		}
+		if colonIdx := strings.Index(trimmed, ":"); colonIdx > 0 && colonIdx < 20 {
+			return strings.TrimSpace(rest[:i])
 		}
 	}
-
-	return strings.TrimSpace(value)
+	return strings.TrimSpace(rest)
 }
 
-// GetSessionStats returns statistics for a given session path
+// GetSessionStats returns statistics for a given session path. Uses the
+// --json output (supported by session-stats since 2018) so we don't have to
+// parse the dot-padded plain-text format.
 func (c *Client) GetSessionStats(sessionPath string) (*SessionStats, error) {
-	cmd := exec.Command("openvpn3", "session-stats", "--path", sessionPath)
-	output, err := cmd.Output()
+	output, err := run("session-stats", "--path", sessionPath, "--json")
 	if err != nil {
 		return nil, err
 	}
-
-	return parseSessionStats(output), nil
+	return parseSessionStats(output)
 }
 
-// parseSessionStats parses the output of 'openvpn3 session-stats'
-func parseSessionStats(output []byte) *SessionStats {
-	stats := &SessionStats{}
-
-	scanner := bufio.NewScanner(bytes.NewReader(output))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-
-		// Format: "     BYTES_IN....................5942"
-		// Remove dots and split on remaining whitespace
-		line = strings.ReplaceAll(line, ".", " ")
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-
-		key := fields[0]
-		value := fields[len(fields)-1]
-
-		switch key {
-		case "BYTES_IN":
-			stats.BytesIn = formatBytes(value)
-		case "BYTES_OUT":
-			stats.BytesOut = formatBytes(value)
-		case "PACKETS_IN":
-			stats.PacketsIn = value
-		case "PACKETS_OUT":
-			stats.PacketsOut = value
-		case "TUN_BYTES_IN":
-			stats.TunnelIP = formatBytes(value) + " (TUN in)"
-		case "TUN_BYTES_OUT":
-			stats.TunnelIPv6 = formatBytes(value) + " (TUN out)"
-		}
+// parseSessionStats parses the JSON output of 'openvpn3 session-stats --json'.
+func parseSessionStats(output []byte) (*SessionStats, error) {
+	var raw struct {
+		BytesIn    int64 `json:"BYTES_IN"`
+		BytesOut   int64 `json:"BYTES_OUT"`
+		PacketsIn  int64 `json:"PACKETS_IN"`
+		PacketsOut int64 `json:"PACKETS_OUT"`
 	}
-
-	return stats
+	if err := json.Unmarshal(bytes.TrimSpace(output), &raw); err != nil {
+		return nil, fmt.Errorf("parsing session-stats json: %w", err)
+	}
+	return &SessionStats{
+		BytesIn:    formatBytes(raw.BytesIn),
+		BytesOut:   formatBytes(raw.BytesOut),
+		PacketsIn:  strconv.FormatInt(raw.PacketsIn, 10),
+		PacketsOut: strconv.FormatInt(raw.PacketsOut, 10),
+	}, nil
 }
 
-// formatBytes converts bytes to human readable format
-func formatBytes(bytesStr string) string {
-	var bytes int64
-	fmt.Sscanf(bytesStr, "%d", &bytes)
-
+// formatBytes converts a byte count to human readable form.
+func formatBytes(n int64) string {
 	const (
 		KB = 1024
 		MB = KB * 1024
 		GB = MB * 1024
 	)
-
 	switch {
-	case bytes >= GB:
-		return fmt.Sprintf("%.2f GB", float64(bytes)/GB)
-	case bytes >= MB:
-		return fmt.Sprintf("%.2f MB", float64(bytes)/MB)
-	case bytes >= KB:
-		return fmt.Sprintf("%.2f KB", float64(bytes)/KB)
+	case n >= GB:
+		return fmt.Sprintf("%.2f GB", float64(n)/GB)
+	case n >= MB:
+		return fmt.Sprintf("%.2f MB", float64(n)/MB)
+	case n >= KB:
+		return fmt.Sprintf("%.2f KB", float64(n)/KB)
 	default:
-		return fmt.Sprintf("%d B", bytes)
+		return fmt.Sprintf("%d B", n)
 	}
 }
 
-// Connect starts a new VPN session with the given config file
-func (c *Client) Connect(configPath string) error {
-	cmd := exec.Command("openvpn3", "session-start", "--config", configPath)
-	return cmd.Run()
+// TunnelIPs returns the IPv4 and IPv6 addresses assigned to the tun device.
+// Either may be empty if not present.
+func TunnelIPs(device string) (ipv4, ipv6 string) {
+	if device == "" {
+		return "", ""
+	}
+	iface, err := net.InterfaceByName(device)
+	if err != nil {
+		return "", ""
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return "", ""
+	}
+	for _, a := range addrs {
+		ipnet, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		if v4 := ipnet.IP.To4(); v4 != nil {
+			if ipv4 == "" {
+				ipv4 = v4.String()
+			}
+		} else if ipv6 == "" {
+			ipv6 = ipnet.IP.String()
+		}
+	}
+	return ipv4, ipv6
+}
+
+// Connect starts a new VPN session with the given config file, bounded by ctx.
+// If the session requires interactive credentials that the TUI can't supply,
+// the command will block until ctx is canceled (typically by timeout).
+func (c *Client) Connect(ctx context.Context, configPath string) error {
+	_, err := runCtx(ctx, "session-start", "--config", configPath)
+	return err
+}
+
+// Restart disconnects and reconnects an existing session.
+func (c *Client) Restart(sessionPath string) error {
+	_, err := run("session-manage", "--path", sessionPath, "--restart")
+	return err
 }
 
 // Disconnect terminates a VPN session
 func (c *Client) Disconnect(sessionPath string) error {
-	cmd := exec.Command("openvpn3", "session-manage", "--path", sessionPath, "--disconnect")
-	return cmd.Run()
+	_, err := run("session-manage", "--path", sessionPath, "--disconnect")
+	return err
 }
 
 // Pause pauses a VPN session
 func (c *Client) Pause(sessionPath string) error {
-	cmd := exec.Command("openvpn3", "session-manage", "--path", sessionPath, "--pause")
-	return cmd.Run()
+	_, err := run("session-manage", "--path", sessionPath, "--pause")
+	return err
 }
 
 // Resume resumes a paused VPN session
 func (c *Client) Resume(sessionPath string) error {
-	cmd := exec.Command("openvpn3", "session-manage", "--path", sessionPath, "--resume")
-	return cmd.Run()
+	_, err := run("session-manage", "--path", sessionPath, "--resume")
+	return err
+}
+
+// StreamLog starts `openvpn3 log --session-path <path>` and returns a channel
+// of log lines. The stream is terminated by canceling ctx.
+func (c *Client) StreamLog(ctx context.Context, sessionPath string) (<-chan string, error) {
+	cmd := exec.CommandContext(ctx, "openvpn3", "log", "--session-path", sessionPath)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+
+	ch := make(chan string, 64)
+	go func() {
+		defer close(ch)
+		reader := bufio.NewReader(stdout)
+		for {
+			line, err := reader.ReadString('\n')
+			if line != "" {
+				select {
+				case ch <- strings.TrimRight(line, "\r\n"):
+				case <-ctx.Done():
+					_ = cmd.Process.Kill()
+					return
+				}
+			}
+			if err != nil {
+				if err != io.EOF {
+					select {
+					case ch <- fmt.Sprintf("log stream ended: %v", err):
+					case <-ctx.Done():
+					}
+				}
+				_ = cmd.Wait()
+				return
+			}
+		}
+	}()
+	return ch, nil
 }

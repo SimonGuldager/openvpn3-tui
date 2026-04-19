@@ -22,10 +22,26 @@ func NewPathCompleter() *PathCompleter {
 	}
 }
 
-// Update refreshes suggestions based on the current input
+// Update refreshes suggestions based on the current input. If the previously
+// selected entry is still present in the new suggestions, the selection is
+// preserved so Tab doesn't jump back to the top after every keystroke.
 func (c *PathCompleter) Update(input string) {
+	prevSelected := ""
+	if c.selectedIndex >= 0 && c.selectedIndex < len(c.suggestions) {
+		prevSelected = c.suggestions[c.selectedIndex]
+	}
+
 	c.suggestions = c.getSuggestions(input)
+
 	c.selectedIndex = -1
+	if prevSelected != "" {
+		for i, s := range c.suggestions {
+			if s == prevSelected {
+				c.selectedIndex = i
+				break
+			}
+		}
+	}
 }
 
 // getSuggestions returns matching paths for the given input

@@ -1,11 +1,10 @@
 package ui
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
-	"strings"
 
+	"github.com/BurntSushi/toml"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/fsnotify/fsnotify"
@@ -52,63 +51,49 @@ func LoadTheme() *Theme {
 	return loadThemeFromFile(themePath)
 }
 
-// loadThemeFromFile parses a theme.toml file
+// themeFile mirrors the theme.toml schema. Unknown keys are ignored, and
+// missing keys fall back to DefaultTheme values.
+type themeFile struct {
+	Accent              string `toml:"accent"`
+	Foreground          string `toml:"foreground"`
+	Background          string `toml:"background"`
+	SelectionForeground string `toml:"selection_foreground"`
+	SelectionBackground string `toml:"selection_background"`
+	Success             string `toml:"success"`
+	Warning             string `toml:"warning"`
+	Error               string `toml:"error"`
+	Muted               string `toml:"muted"`
+}
+
+// loadThemeFromFile parses a theme.toml file. Missing or malformed files
+// fall back to the default theme.
 func loadThemeFromFile(path string) *Theme {
-	file, err := os.Open(path)
-	if err != nil {
-		return DefaultTheme()
-	}
-	defer file.Close()
-
 	theme := DefaultTheme()
-	colors := make(map[string]string)
 
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return theme
+	}
+
+	var parsed themeFile
+	if _, err := toml.Decode(string(data), &parsed); err != nil {
+		return theme
+	}
+
+	assign := func(dst *lipgloss.Color, v string) {
+		if v != "" {
+			*dst = lipgloss.Color(v)
 		}
-
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-
-		key := strings.TrimSpace(parts[0])
-		value := strings.TrimSpace(parts[1])
-		value = strings.Trim(value, "\"")
-		colors[key] = value
 	}
-
-	// Map parsed colors to theme
-	if v, ok := colors["accent"]; ok {
-		theme.Accent = lipgloss.Color(v)
-	}
-	if v, ok := colors["foreground"]; ok {
-		theme.Foreground = lipgloss.Color(v)
-	}
-	if v, ok := colors["background"]; ok {
-		theme.Background = lipgloss.Color(v)
-	}
-	if v, ok := colors["selection_foreground"]; ok {
-		theme.SelectionForeground = lipgloss.Color(v)
-	}
-	if v, ok := colors["selection_background"]; ok {
-		theme.SelectionBackground = lipgloss.Color(v)
-	}
-	if v, ok := colors["success"]; ok {
-		theme.Success = lipgloss.Color(v)
-	}
-	if v, ok := colors["warning"]; ok {
-		theme.Warning = lipgloss.Color(v)
-	}
-	if v, ok := colors["error"]; ok {
-		theme.Error = lipgloss.Color(v)
-	}
-	if v, ok := colors["muted"]; ok {
-		theme.Muted = lipgloss.Color(v)
-	}
+	assign(&theme.Accent, parsed.Accent)
+	assign(&theme.Foreground, parsed.Foreground)
+	assign(&theme.Background, parsed.Background)
+	assign(&theme.SelectionForeground, parsed.SelectionForeground)
+	assign(&theme.SelectionBackground, parsed.SelectionBackground)
+	assign(&theme.Success, parsed.Success)
+	assign(&theme.Warning, parsed.Warning)
+	assign(&theme.Error, parsed.Error)
+	assign(&theme.Muted, parsed.Muted)
 
 	return theme
 }
@@ -125,8 +110,11 @@ func ThemePath() string {
 	return filepath.Join(home, ".config", "openvpn3-tui", "theme.toml")
 }
 
-// WatchTheme starts watching for theme changes
-// Watches the omarchy current theme directory since it gets replaced on theme switch
+// WatchTheme starts watching for theme changes. It watches both the omarchy
+// "current" directory (which swaps atomically on theme change) and the user's
+// theme.toml parent directory (for direct edits by non-omarchy users). The
+// returned command blocks until the next relevant event, then emits
+// ThemeChangedMsg — the model re-schedules it to keep watching.
 func WatchTheme() tea.Cmd {
 	return func() tea.Msg {
 		home, err := os.UserHomeDir()
@@ -134,38 +122,50 @@ func WatchTheme() tea.Cmd {
 			return nil
 		}
 
-		// Watch the parent of the theme directory - omarchy swaps the entire "theme" dir
-		// So we watch "current" for the "theme" directory being recreated
-		watchDir := filepath.Join(home, ".config", "omarchy", "current")
+		themeFile := filepath.Join(home, ".config", "openvpn3-tui", "theme.toml")
+		themeParent := filepath.Dir(themeFile)
+		omarchyDir := filepath.Join(home, ".config", "omarchy", "current")
 
 		watcher, err := fsnotify.NewWatcher()
 		if err != nil {
 			return nil
 		}
+		defer watcher.Close()
 
-		if err := watcher.Add(watchDir); err != nil {
-			watcher.Close()
+		watched := 0
+		if _, err := os.Stat(themeParent); err == nil {
+			if watcher.Add(themeParent) == nil {
+				watched++
+			}
+		}
+		if _, err := os.Stat(omarchyDir); err == nil {
+			if watcher.Add(omarchyDir) == nil {
+				watched++
+			}
+		}
+		if watched == 0 {
 			return nil
 		}
 
-		// Wait for theme directory to be created (happens after mv in theme-set)
+		relevant := fsnotify.Create | fsnotify.Write | fsnotify.Rename | fsnotify.Remove
+
 		for {
 			select {
 			case event, ok := <-watcher.Events:
 				if !ok {
-					watcher.Close()
 					return nil
 				}
-				// Detect when theme directory is created or renamed into place
-				if filepath.Base(event.Name) == "theme" {
-					if event.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
-						watcher.Close()
-						return ThemeChangedMsg{}
-					}
+				// omarchy signal: the "theme" dir gets recreated on theme-set.
+				if filepath.Base(event.Name) == "theme" &&
+					event.Op&(fsnotify.Create|fsnotify.Rename) != 0 {
+					return ThemeChangedMsg{}
+				}
+				// Direct edit of theme.toml (editors often rename+create).
+				if event.Name == themeFile && event.Op&relevant != 0 {
+					return ThemeChangedMsg{}
 				}
 			case _, ok := <-watcher.Errors:
 				if !ok {
-					watcher.Close()
 					return nil
 				}
 			}
