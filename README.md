@@ -16,6 +16,8 @@ A terminal user interface for managing OpenVPN3 connections on Linux.
 - **Path Autocomplete** - Tab-completion when adding new profiles, with selection retained across keystrokes
 - **Duplicate Prevention** - Prevents connecting to the same VPN twice
 - **Theme Support** - Integrates with [Omarchy](https://omarchy.org/) themes *and* reacts to direct edits of `theme.toml`, with hot-reload
+- **Headless CLI** - `status --json`, `connect`, `disconnect`, `toggle` for scripts and bars
+- **Omarchy Bar Widget** - Native Quickshell plugin for [Omarchy](https://omarchy.org/) Quattro (see [`quickshell/`](quickshell/))
 - **Waybar Integration** - Optional status indicator for your bar
 
 ## Screenshots
@@ -96,6 +98,29 @@ Sessions view:
 | `d` | Disconnect session (with confirmation) |
 
 Profile lists auto-scroll to keep the selection in view on short terminals, and status/error messages self-expire after a few seconds.
+
+### Headless commands
+
+Arguments turn the binary into a one-shot CLI instead of the TUI. This is what
+the [Omarchy bar widget](quickshell/) is built on, and it works just as well in
+a script or a bar of your own.
+
+```bash
+openvpn3-tui status              # one line per session, or "disconnected"
+openvpn3-tui status --json       # sessions + profiles + live stats as JSON
+openvpn3-tui connect "Work VPN"  # start a session for a saved profile
+openvpn3-tui disconnect          # stop every session
+openvpn3-tui disconnect "Work VPN"
+openvpn3-tui toggle              # disconnect if connected, else connect
+```
+
+Targets match a profile name, a config path, a config basename, or a session
+path; matching is case-insensitive and accepts any unambiguous prefix.
+`connect` takes `--timeout <seconds>` (default 30).
+
+`status --json` always exits 0 — a missing `openvpn3` or a failed listing is
+reported as `"available": false` with an `"error"` string, so a polling caller
+can render the problem instead of guessing from an exit code.
 
 ### Adding Profiles
 
@@ -187,9 +212,25 @@ omarchy-theme-set "$(omarchy-theme-current)"
 
 The TUI will hot-reload colors when the theme changes.
 
+## Omarchy Bar Widget
+
+On [Omarchy](https://omarchy.org/) Quattro, [`quickshell/`](quickshell/) is a
+native shell plugin: a shield in the bar, a click-to-connect panel, and live
+tunnel stats — all themed by whatever Omarchy theme is active.
+
+```bash
+ln -sfn "$PWD/quickshell" ~/.config/omarchy/plugins/simonguldager.openvpn3
+omarchy-shell shell rescanPlugins
+omarchy plugin enable simonguldager.openvpn3
+```
+
+It uses `openvpn3-tui status --json` as its backend, so the panel and the TUI
+share one profile list. See [`quickshell/README.md`](quickshell/README.md) for
+settings, keyboard shortcuts, and IPC.
+
 ## Waybar Integration
 
-Add a VPN status indicator to your Waybar:
+If you are not on Omarchy Quattro, add a VPN status indicator to your Waybar:
 
 ### Status Script
 

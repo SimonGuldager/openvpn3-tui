@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "simonguldager.openvpn3",
+  "name": "OpenVPN3",
+  "version": "1.0.0",
+  "author": "Simon Guldager",
+  "license": "MIT",
+  "description": "OpenVPN3 status, one-click connect and disconnect, and live tunnel stats in the Omarchy bar.",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "OpenVPN3",
+    "description": "Connect to a saved OpenVPN3 profile, watch the tunnel, and disconnect.",
+    "category": "Network",
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "binary": "openvpn3-tui",
+      "refreshIntervalSec": 20,
+      "connectTimeoutSec": 30
+    },
+    "schema": [
+      {
+        "key": "binary",
+        "type": "string",
+        "label": "openvpn3-tui binary",
+        "defaultValue": "openvpn3-tui"
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 5,
+        "max": 3600,
+        "step": 5,
+        "defaultValue": 20
+      },
+      {
+        "key": "connectTimeoutSec",
+        "type": "integer",
+        "label": "Connection timeout (seconds)",
+        "min": 5,
+        "max": 300,
+        "step": 5,
+        "defaultValue": 30
+      }
+    ]
+  }
+}
