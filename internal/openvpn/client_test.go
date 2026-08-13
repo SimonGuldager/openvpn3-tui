@@ -1,6 +1,7 @@
 package openvpn
 
 import (
+	"net"
 	"strings"
 	"testing"
 )
@@ -204,5 +205,64 @@ func TestFormatBytes(t *testing.T) {
 		if got := formatBytes(tc.n); got != tc.want {
 			t.Errorf("formatBytes(%d) = %q; want %q", tc.n, got, tc.want)
 		}
+	}
+}
+
+func TestPickTunnelIPs(t *testing.T) {
+	addr := func(cidr string) net.Addr {
+		ip, ipnet, err := net.ParseCIDR(cidr)
+		if err != nil {
+			t.Fatalf("bad test CIDR %q: %v", cidr, err)
+		}
+		return &net.IPNet{IP: ip, Mask: ipnet.Mask}
+	}
+
+	tests := []struct {
+		name   string
+		addrs  []net.Addr
+		wantV4 string
+		wantV6 string
+	}{
+		{
+			name:   "no addresses",
+			addrs:  nil,
+			wantV4: "",
+			wantV6: "",
+		},
+		{
+			// The kernel gives every tun device one of these, so it must never
+			// be reported as the tunnel's IPv6.
+			name:   "link-local IPv6 is not a tunnel address",
+			addrs:  []net.Addr{addr("10.8.0.6/24"), addr("fe80::c8d3:22bd:b046:569c/64")},
+			wantV4: "10.8.0.6",
+			wantV6: "",
+		},
+		{
+			name:   "routable IPv6 is kept",
+			addrs:  []net.Addr{addr("fe80::1/64"), addr("2001:db8::5/64"), addr("10.8.0.6/24")},
+			wantV4: "10.8.0.6",
+			wantV6: "2001:db8::5",
+		},
+		{
+			name:   "IPv4 link-local is skipped too",
+			addrs:  []net.Addr{addr("169.254.3.4/16"), addr("10.8.0.6/24")},
+			wantV4: "10.8.0.6",
+			wantV6: "",
+		},
+		{
+			name:   "first of several IPv4 addresses wins",
+			addrs:  []net.Addr{addr("10.8.0.6/24"), addr("10.9.0.7/24")},
+			wantV4: "10.8.0.6",
+			wantV6: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotV4, gotV6 := pickTunnelIPs(tt.addrs)
+			if gotV4 != tt.wantV4 || gotV6 != tt.wantV6 {
+				t.Errorf("pickTunnelIPs() = (%q, %q), want (%q, %q)", gotV4, gotV6, tt.wantV4, tt.wantV6)
+			}
+		})
 	}
 }

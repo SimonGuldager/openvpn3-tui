@@ -265,9 +265,20 @@ func TunnelIPs(device string) (ipv4, ipv6 string) {
 	if err != nil {
 		return "", ""
 	}
+	return pickTunnelIPs(addrs)
+}
+
+// pickTunnelIPs selects the addresses actually assigned by the VPN. The kernel
+// gives every tun device a link-local IPv6 of its own, so reporting the first
+// non-IPv4 address labels "fe80::…" as the tunnel's address on every
+// IPv4-only VPN — which is both wrong and indistinguishable from a real one.
+func pickTunnelIPs(addrs []net.Addr) (ipv4, ipv6 string) {
 	for _, a := range addrs {
 		ipnet, ok := a.(*net.IPNet)
 		if !ok {
+			continue
+		}
+		if ipnet.IP.IsLinkLocalUnicast() {
 			continue
 		}
 		if v4 := ipnet.IP.To4(); v4 != nil {
