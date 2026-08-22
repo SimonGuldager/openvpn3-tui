@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "simonguldager.openvpn3",
   "name": "OpenVPN3",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Simon Guldager",
   "license": "MIT",
-  "description": "OpenVPN3 status, one-click connect and disconnect, and live tunnel stats in the Omarchy bar.",
+  "description": "Add OpenVPN profiles, connect or disconnect, and watch live tunnel stats from the Omarchy bar.",
   "kinds": [
     "bar-widget"
   ],

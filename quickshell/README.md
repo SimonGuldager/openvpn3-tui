@@ -18,6 +18,8 @@ a shield in the bar, one click to connect, live tunnel stats in the panel.
   bytes transferred, refreshed every two seconds while the panel is open
 - `PROFILES` section listing everything saved in `openvpn3-tui`, with
   click-to-connect and a clear marker for a profile whose `.ovpn` has gone missing
+- Add-profile form with an `.ovpn` file picker, path entry, and an optional
+  friendly name that defaults from the filename
 
 ## Keyboard shortcuts
 
@@ -28,14 +30,15 @@ Inside the panel:
 - `c`: connect or disconnect
 - `d`: disconnect everything
 - `r`: refresh now
+- `a`: add a profile
 - `esc`: close
 
 ## Requirements
 
 - `openvpn3` — the OpenVPN 3 Linux client
 - `openvpn3-tui` on `PATH` — this repo's binary, which the widget uses as its
-  backend (`openvpn3-tui status --json`). Profiles are the ones you saved in
-  the terminal UI, so both front-ends always agree.
+  backend (`openvpn3-tui status --json`). Profiles can be saved from either
+  the panel or the terminal UI, and both front-ends always agree.
 
 ## Install
 
@@ -78,6 +81,7 @@ omarchy-shell openvpn3 toggle                 # open/close the panel
 omarchy-shell openvpn3 toggleVpn              # connect or disconnect
 omarchy-shell openvpn3 connect "Nobly ConHub" # connect a named profile
 omarchy-shell openvpn3 disconnect ""          # disconnect everything
+omarchy-shell openvpn3 addProfile ~/vpn/work.ovpn "Work VPN"
 omarchy-shell openvpn3 status                 # "Connected" / "No tunnel" / ...
 ```
 
@@ -86,6 +90,7 @@ omarchy-shell openvpn3 status                 # "Connected" / "No tunnel" / ...
 ```
 bar widget (Panel.qml)
   └── Service.qml ──> openvpn3-tui status --json      poll
+                 ──> openvpn3-tui add <path> [name]   save profile
                  ──> openvpn3-tui connect <profile>   actions
                  ──> openvpn3-tui disconnect [target]
                           └── internal/openvpn ──> openvpn3 CLI

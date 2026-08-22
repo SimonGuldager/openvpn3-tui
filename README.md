@@ -108,6 +108,7 @@ a script or a bar of your own.
 ```bash
 openvpn3-tui status              # one line per session, or "disconnected"
 openvpn3-tui status --json       # sessions + profiles + live stats as JSON
+openvpn3-tui add ~/vpn/work.ovpn "Work VPN"
 openvpn3-tui connect "Work VPN"  # start a session for a saved profile
 openvpn3-tui disconnect          # stop every session
 openvpn3-tui disconnect "Work VPN"
@@ -118,15 +119,20 @@ Targets match a profile name, a config path, a config basename, or a session
 path; matching is case-insensitive and accepts any unambiguous prefix.
 `connect` takes `--timeout <seconds>` (default 30).
 
+`add` verifies the file, expands `~/`, and stores an absolute path. The name
+is optional; when omitted it defaults to the config filename without its
+extension. Existing names and config paths are rejected to keep targets
+unambiguous.
+
 `status --json` always exits 0 — a missing `openvpn3` or a failed listing is
 reported as `"available": false` with an `"error"` string, so a polling caller
 can render the problem instead of guessing from an exit code.
 
 ### Adding Profiles
 
-1. Press `a` to add a new profile
+1. Press `a` in the TUI, or use the + button in the Quickshell panel
 2. Type the path to your `.ovpn` file (supports `~` and tab-completion)
-3. Press `Enter` and provide a friendly name
+3. Provide a friendly name (Quickshell defaults it from the filename)
 4. The profile is saved and ready to use
 
 Profiles are stored in `~/.config/openvpn3-tui/config.json`.

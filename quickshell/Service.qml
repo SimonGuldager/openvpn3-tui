@@ -18,8 +18,11 @@ Item {
   property bool refreshing: false
   property string lastError: ""
   property string actionStatus: ""
+  property bool actionErrorActive: false
   property var sessions: []
   property var profiles: []
+
+  signal profileAdded(string name)
 
   // True while the panel is open, so the poll can tighten up for live byte
   // counters and relax again the moment it closes.
@@ -34,12 +37,14 @@ Item {
   // saved profile. With several profiles and none connected there is no
   // sensible default, so the switch defers to the list instead of guessing.
   property string pendingProfile: ""
+  property string pendingAddName: ""
 
   readonly property var session: Model.primarySession(sessions)
   readonly property bool reallyConnected: !!session && (session.state === "connected" || session.state === "connecting")
   readonly property bool connected: desired === -1 ? reallyConnected : (desired === 1)
   readonly property bool connecting: connectProcess.running || (!!session && session.state === "connecting")
-  readonly property bool busy: connectProcess.running || disconnectProcess.running
+  readonly property bool adding: addProcess.running
+  readonly property bool busy: connectProcess.running || disconnectProcess.running || addProcess.running
   readonly property string statusText: Model.statusLine({ available: available, error: lastError }, session)
   readonly property string title: Model.heroTitle(session)
   readonly property var statRows: Model.statRows(session)
@@ -98,6 +103,9 @@ Item {
   function connect(profileName) {
     var name = String(profileName || "").trim()
     if (!installed || name === "" || busy) return
+    actionMessageTimer.stop()
+    actionErrorActive = false
+    lastError = ""
     desired = 1
     pendingProfile = name
     actionStatus = "Connecting to " + name + "…"
@@ -107,6 +115,10 @@ Item {
 
   function disconnect(target) {
     if (!installed || busy) return
+    actionMessageTimer.stop()
+    actionErrorActive = false
+    actionStatus = ""
+    lastError = ""
     desired = 0
     // No progress line here — the switch has already thrown and the hero has
     // already gone dim, so a "Disconnecting…" flash would only add noise.
@@ -115,6 +127,21 @@ Item {
     if (name !== "") command.push(name)
     disconnectProcess.command = command
     disconnectProcess.running = true
+  }
+
+  function addProfile(path, profileName) {
+    var configPath = String(path || "").trim()
+    var name = String(profileName || "").trim()
+    if (!installed || configPath === "" || busy) return
+    actionMessageTimer.stop()
+    actionErrorActive = false
+    pendingAddName = name
+    actionStatus = "Adding " + (name !== "" ? name : "profile") + "…"
+    lastError = ""
+    var command = [binary, "add", configPath]
+    if (name !== "") command.push(name)
+    addProcess.command = command
+    addProcess.running = true
   }
 
   function toggle() {
@@ -137,11 +164,11 @@ Item {
     var parsed = Model.parseStatus(raw)
     if (!parsed.ok) {
       available = false
-      lastError = parsed.error
+      if (!actionErrorActive) lastError = parsed.error
       return
     }
     available = parsed.available
-    lastError = parsed.available ? "" : Model.elide(parsed.error)
+    if (!actionErrorActive) lastError = parsed.available ? "" : Model.elide(parsed.error)
     sessions = parsed.sessions
     profiles = parsed.profiles
     // Reality caught up with the pending toggle — stop overriding it.
@@ -155,12 +182,15 @@ Item {
     desired = -1
     pendingProfile = ""
     if (exitCode === 0) {
+      actionErrorActive = false
       actionStatus = ""
       lastError = ""
       return
     }
+    actionErrorActive = true
     lastError = Model.elide(String(stderr || "").trim() || String(stdout || "").trim() || "openvpn3-tui failed")
     actionStatus = ""
+    actionMessageTimer.restart()
   }
 
   Timer {
@@ -193,6 +223,20 @@ Item {
     onTriggered: root.refresh()
   }
 
+  Timer {
+    id: actionMessageTimer
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      root.actionStatus = ""
+      if (root.actionErrorActive) {
+        root.actionErrorActive = false
+        root.lastError = ""
+        root.refresh()
+      }
+    }
+  }
+
   Process {
     id: whichProcess
     running: false
@@ -206,7 +250,7 @@ Item {
         root.available = false
         root.sessions = []
         root.profiles = []
-        root.lastError = "openvpn3-tui is not installed or not on PATH"
+        if (!root.actionErrorActive) root.lastError = "openvpn3-tui is not installed or not on PATH"
       }
     }
   }
@@ -223,7 +267,8 @@ Item {
       if (exitCode === 0) root.applyStatus(statusOut.text)
       else {
         root.available = false
-        root.lastError = Model.elide(String(statusErr.text || "").trim() || "openvpn3-tui status failed")
+        if (!root.actionErrorActive)
+          root.lastError = Model.elide(String(statusErr.text || "").trim() || "openvpn3-tui status failed")
       }
     }
   }
@@ -248,6 +293,30 @@ Item {
     stderr: StdioCollector { id: disconnectErr; waitForEnd: true }
     onExited: function(exitCode) {
       root.failAction(exitCode, disconnectOut.text, disconnectErr.text)
+      settleTimer.restart()
+    }
+  }
+
+  Process {
+    id: addProcess
+    running: false
+    command: []
+    stdout: StdioCollector { id: addOut; waitForEnd: true }
+    stderr: StdioCollector { id: addErr; waitForEnd: true }
+    onExited: function(exitCode) {
+      var name = root.pendingAddName
+      root.pendingAddName = ""
+      if (exitCode !== 0) {
+        root.failAction(exitCode, addOut.text, addErr.text)
+        return
+      }
+      root.desired = -1
+      root.pendingProfile = ""
+      root.actionErrorActive = false
+      root.lastError = ""
+      root.actionStatus = "Added " + (name !== "" ? name : "profile")
+      root.profileAdded(name)
+      actionMessageTimer.restart()
       settleTimer.restart()
     }
   }

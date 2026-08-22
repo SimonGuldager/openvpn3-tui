@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +11,76 @@ import (
 	"openvpn3-tui/internal/config"
 	"openvpn3-tui/internal/openvpn"
 )
+
+func TestRunAdd(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(home, "work vpn.ovpn")
+	if err := os.WriteFile(configPath, []byte("client\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runAdd(&stdout, &stderr, []string{configPath, "Work", "VPN"}); code != 0 {
+		t.Fatalf("runAdd returned %d: %s", code, stderr.String())
+	}
+	if got := stdout.String(); !strings.Contains(got, "added profile Work VPN") {
+		t.Fatalf("unexpected stdout: %q", got)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Profiles) != 1 {
+		t.Fatalf("got %d profiles, want 1", len(cfg.Profiles))
+	}
+	if cfg.Profiles[0].Name != "Work VPN" || cfg.Profiles[0].Path != configPath {
+		t.Fatalf("unexpected profile: %+v", cfg.Profiles[0])
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runAdd(&stdout, &stderr, []string{configPath, "Another"}); code != 1 {
+		t.Fatalf("duplicate runAdd returned %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "already saved") {
+		t.Fatalf("unexpected duplicate error: %q", stderr.String())
+	}
+}
+
+func TestRunAddDefaultsNameAndExpandsHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	configPath := filepath.Join(home, "personal.ovpn")
+	if err := os.WriteFile(configPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runAdd(&stdout, &stderr, []string{"~/personal.ovpn"}); code != 0 {
+		t.Fatalf("runAdd returned %d: %s", code, stderr.String())
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Profiles) != 1 || cfg.Profiles[0].Name != "personal" || cfg.Profiles[0].Path != configPath {
+		t.Fatalf("unexpected profiles: %+v", cfg.Profiles)
+	}
+}
+
+func TestRunAddRejectsUnreadablePath(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var stdout, stderr bytes.Buffer
+	if code := runAdd(&stdout, &stderr, []string{"~/missing.ovpn", "Missing"}); code != 1 {
+		t.Fatalf("runAdd returned %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "not readable") {
+		t.Fatalf("unexpected error: %q", stderr.String())
+	}
+}
 
 func TestSessionState(t *testing.T) {
 	tests := []struct {

@@ -13,6 +13,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,6 +30,7 @@ const usage = `openvpn3-tui — OpenVPN3 profile manager
 Usage:
   openvpn3-tui                        Launch the terminal UI
   openvpn3-tui status [--json]        Print connection status
+  openvpn3-tui add <path> [name]      Save an OpenVPN profile
   openvpn3-tui connect <profile>      Start a session for a saved profile
   openvpn3-tui disconnect [target]    Stop a session (profile name or session path)
   openvpn3-tui toggle [profile]       Disconnect if connected, otherwise connect
@@ -49,6 +51,8 @@ func Run(args []string) int {
 	switch args[0] {
 	case "status":
 		return runStatus(os.Stdout, os.Stderr, args[1:])
+	case "add":
+		return runAdd(os.Stdout, os.Stderr, args[1:])
 	case "connect":
 		return runConnect(os.Stdout, os.Stderr, args[1:])
 	case "disconnect":
@@ -381,6 +385,91 @@ func resolveSessions(sessions []openvpn.Session, profiles []config.Profile, ref 
 }
 
 // ---------------------------------------------------------------- actions
+
+// runAdd makes profile creation available to non-terminal front-ends. The
+// optional name defaults to the config filename, which keeps a simple picker
+// or path-only form useful while still allowing friendly names.
+func runAdd(stdout, stderr io.Writer, args []string) int {
+	if len(args) == 0 {
+		fmt.Fprintln(stderr, "add: path is required")
+		return 2
+	}
+
+	profilePath, err := expandProfilePath(args[0])
+	if err != nil {
+		fmt.Fprintf(stderr, "add: %v\n", err)
+		return 1
+	}
+
+	info, err := os.Stat(profilePath)
+	if err != nil {
+		fmt.Fprintf(stderr, "add: config file is not readable: %v\n", err)
+		return 1
+	}
+	if info.IsDir() {
+		fmt.Fprintf(stderr, "add: config path is a directory: %s\n", profilePath)
+		return 1
+	}
+
+	name := strings.TrimSpace(strings.Join(args[1:], " "))
+	if name == "" {
+		name = strings.TrimSuffix(filepath.Base(profilePath), filepath.Ext(profilePath))
+	}
+	if name == "" {
+		fmt.Fprintln(stderr, "add: profile name is required")
+		return 2
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintf(stderr, "add: loading config: %v\n", err)
+		return 1
+	}
+	for _, profile := range cfg.Profiles {
+		if strings.EqualFold(profile.Name, name) {
+			fmt.Fprintf(stderr, "add: a profile named %q already exists\n", profile.Name)
+			return 1
+		}
+		if !profile.Managed && filepath.Clean(profile.Path) == profilePath {
+			fmt.Fprintf(stderr, "add: config file is already saved as %q\n", profile.Name)
+			return 1
+		}
+	}
+
+	cfg.AddProfile(name, profilePath)
+	if err := cfg.Save(); err != nil {
+		fmt.Fprintf(stderr, "add: saving config: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "added profile %s\n", name)
+	return 0
+}
+
+func expandProfilePath(value string) (string, error) {
+	path := strings.TrimSpace(value)
+	if path == "" {
+		return "", fmt.Errorf("path is required")
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("expanding home directory: %w", err)
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, strings.TrimPrefix(path, "~/"))
+		}
+	} else if strings.HasPrefix(path, "~") {
+		return "", fmt.Errorf("only ~/ paths are supported")
+	}
+
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("resolving path: %w", err)
+	}
+	return filepath.Clean(abs), nil
+}
 
 func runConnect(stdout, stderr io.Writer, args []string) int {
 	ref, timeout, code := parseActionArgs(stderr, "connect", args)

@@ -85,6 +85,28 @@ function profileLabel(profile) {
   return String(profile.name || "")
 }
 
+// profileNameFromPath supplies the friendly-name default in the add form.
+// It deliberately works on the display value (including ~/ paths), leaving
+// path expansion and validation to the Go backend.
+function profileNameFromPath(path) {
+  var value = String(path || "").trim().replace(/\\/g, "/")
+  if (value === "" || value.charAt(value.length - 1) === "/") return ""
+  var name = value.substring(value.lastIndexOf("/") + 1)
+  if (name.toLowerCase().slice(-5) === ".ovpn") name = name.slice(0, -5)
+  return name
+}
+
+function localPathFromUrl(url) {
+  var value = String(url || "")
+  if (value.indexOf("file://localhost/") === 0) value = value.slice(16)
+  else if (value.indexOf("file:///") === 0) value = value.slice(7)
+  try {
+    return decodeURIComponent(value)
+  } catch (e) {
+    return value
+  }
+}
+
 // profileDetail is the dim second line on a profile row: what it points at,
 // short enough to fit, or why it can't be used.
 function profileDetail(profile) {

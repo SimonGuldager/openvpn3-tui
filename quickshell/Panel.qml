@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
@@ -19,6 +20,7 @@ Panel {
   property int profileIndex: 0
   property bool cursorActive: false
   property int phraseIndex: 0
+  property bool addFormOpen: false
 
   readonly property var activePhrases: [
     "Tunnelling packets",
@@ -102,6 +104,49 @@ Panel {
     scrollCursorIntoView()
   }
 
+  function beginAddProfile() {
+    if (!vpn.installed || vpn.adding) return
+    addFormOpen = true
+    cursorActive = false
+    vpn.actionErrorActive = false
+    vpn.lastError = ""
+    vpn.actionStatus = ""
+    profilePathField.text = ""
+    profileNameField.text = ""
+    Qt.callLater(function() {
+      profilePathField.forceActiveFocus()
+      scrollItemIntoView(addProfileForm)
+    })
+  }
+
+  function closeAddProfile() {
+    if (vpn.adding) return
+    addFormOpen = false
+    Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  function focusProfileName() {
+    if (profileNameField.text.trim() === "")
+      profileNameField.text = Model.profileNameFromPath(profilePathField.text)
+    profileNameField.forceActiveFocus()
+  }
+
+  function submitAddProfile() {
+    var path = profilePathField.text.trim()
+    if (path === "") {
+      profilePathField.forceActiveFocus()
+      return
+    }
+    var name = profileNameField.text.trim()
+    if (name === "") name = Model.profileNameFromPath(path)
+    if (name === "") {
+      profileNameField.forceActiveFocus()
+      return
+    }
+    profileNameField.text = name
+    vpn.addProfile(path, name)
+  }
+
   function scrollItemIntoView(item) {
     if (!panelFlick || !item) return
     Qt.callLater(function() {
@@ -133,7 +178,10 @@ Panel {
       cursorActive = false
       if (panelFlick) panelFlick.contentY = 0
       vpn.refresh()
-      Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+      Qt.callLater(function() {
+        if (root.addFormOpen) profilePathField.forceActiveFocus()
+        else keyCatcher.forceActiveFocus()
+      })
     }
   }
   onProfileIndexChanged: scrollCursorIntoView()
@@ -147,6 +195,12 @@ Panel {
   Connections {
     target: vpn
     function onProfilesChanged() { root.ensureCursor() }
+    function onProfileAdded(name) {
+      var formWasOpen = root.addFormOpen
+      root.addFormOpen = false
+      if (root.opened && formWasOpen)
+        Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+    }
   }
 
   IpcHandler {
@@ -161,6 +215,21 @@ Panel {
     function connect(profile: string): string { vpn.connect(profile !== "" ? profile : vpn.defaultProfile); return "ok" }
     function disconnect(profile: string): string { vpn.disconnect(profile); return "ok" }
     function toggleVpn(): string { vpn.toggle(); return "ok" }
+    function addProfile(path: string, name: string): string { vpn.addProfile(path, name); return "ok" }
+  }
+
+  FileDialog {
+    id: profileFileDialog
+    title: "Choose an OpenVPN profile"
+    fileMode: FileDialog.OpenFile
+    nameFilters: ["OpenVPN profiles (*.ovpn)", "All files (*)"]
+    onAccepted: {
+      profilePathField.text = Model.localPathFromUrl(selectedFile)
+      if (profileNameField.text.trim() === "")
+        profileNameField.text = Model.profileNameFromPath(profilePathField.text)
+      Qt.callLater(function() { profileNameField.forceActiveFocus() })
+    }
+    onRejected: Qt.callLater(function() { profilePathField.forceActiveFocus() })
   }
 
   BarIconButton {
@@ -202,6 +271,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: root.addFormOpen
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dx, dy)
@@ -214,6 +284,7 @@ Panel {
         if (key === "r") vpn.refresh()
         else if (key === "d") vpn.disconnect("")
         else if (key === "c") vpn.toggle()
+        else if (key === "a") root.beginAddProfile()
       }
 
       Flickable {
@@ -346,23 +417,164 @@ Panel {
           }
 
           PanelSeparator {
-            visible: root.showProfiles
+            visible: vpn.installed
             foreground: root.foreground
           }
 
           Column {
-            visible: root.showProfiles
+            visible: vpn.installed
             width: parent.width
             spacing: Style.space(10)
 
-            PanelSectionHeader {
-              text: "PROFILES"
-              foreground: root.foreground
-              fontFamily: root.fontFamily
+            RowLayout {
+              width: parent.width
+              spacing: Style.space(8)
+
+              PanelSectionHeader {
+                text: "PROFILES"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                Layout.fillWidth: true
+              }
+
+              PanelActionButton {
+                iconText: root.addFormOpen ? "󰅖" : "󰐕"
+                tooltipText: root.addFormOpen ? "Cancel adding profile" : "Add profile"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                enabled: !vpn.adding
+                onClicked: {
+                  if (root.addFormOpen) root.closeAddProfile()
+                  else root.beginAddProfile()
+                }
+              }
+            }
+
+            BorderSurface {
+              id: addProfileForm
+              visible: root.addFormOpen
+              width: parent.width
+              implicitHeight: addFormColumn.implicitHeight + Style.space(24)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+              borderSpec: Border.flat(Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10), 1)
+              radius: Style.cornerRadius
+
+              Keys.onEscapePressed: root.closeAddProfile()
+
+              Column {
+                id: addFormColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Style.space(12)
+                anchors.rightMargin: Style.space(12)
+                spacing: Style.space(8)
+
+                Text {
+                  width: parent.width
+                  text: "CONFIG FILE"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                RowLayout {
+                  width: parent.width
+                  spacing: Style.space(6)
+
+                  TextField {
+                    id: profilePathField
+                    Layout.fillWidth: true
+                    enabled: !vpn.adding
+                    foreground: root.foreground
+                    placeholderText: "~/path/to/profile.ovpn"
+                    activeFocusOnTab: true
+                    onAccepted: root.focusProfileName()
+                    Keys.onEscapePressed: root.closeAddProfile()
+                  }
+
+                  PanelActionButton {
+                    iconText: "󰉋"
+                    tooltipText: "Choose .ovpn file"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    focusable: true
+                    bordered: true
+                    enabled: !vpn.adding
+                    Layout.alignment: Qt.AlignVCenter
+                    onClicked: profileFileDialog.open()
+                  }
+                }
+
+                Text {
+                  width: parent.width
+                  text: "NAME"
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.caption
+                  font.bold: true
+                }
+
+                TextField {
+                  id: profileNameField
+                  width: parent.width
+                  enabled: !vpn.adding
+                  foreground: root.foreground
+                  placeholderText: "Friendly name (defaults to filename)"
+                  activeFocusOnTab: true
+                  onAccepted: root.submitAddProfile()
+                  Keys.onEscapePressed: root.closeAddProfile()
+                }
+
+                Text {
+                  visible: vpn.actionErrorActive && vpn.lastError !== ""
+                  width: parent.width
+                  text: vpn.lastError
+                  color: root.urgent
+                  font.family: root.fontFamily
+                  font.pixelSize: Style.font.bodySmall
+                  wrapMode: Text.WordWrap
+                }
+
+                RowLayout {
+                  width: parent.width
+                  spacing: Style.space(8)
+
+                  Text {
+                    Layout.fillWidth: true
+                    text: "Enter to continue · Esc to cancel"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  Button {
+                    text: "Cancel"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    bordered: true
+                    focusable: true
+                    enabled: !vpn.adding
+                    onClicked: root.closeAddProfile()
+                  }
+
+                  Button {
+                    text: vpn.adding ? "Adding…" : "Add"
+                    foreground: root.foreground
+                    fontFamily: root.fontFamily
+                    bordered: true
+                    focusable: true
+                    enabled: !vpn.adding && profilePathField.text.trim() !== ""
+                    onClicked: root.submitAddProfile()
+                  }
+                }
+              }
             }
 
             Column {
               id: profileColumn
+              visible: root.showProfiles
               width: parent.width
               spacing: Style.space(6)
 
@@ -377,17 +589,17 @@ Panel {
                 }
               }
             }
-          }
 
-          Text {
-            visible: vpn.installed && vpn.available && vpn.profiles.length === 0
-            width: parent.width
-            text: "No saved profiles. Add one with the openvpn3-tui terminal UI."
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.WordWrap
+            Text {
+              visible: vpn.available && vpn.profiles.length === 0 && !root.addFormOpen
+              width: parent.width
+              text: "No saved profiles yet. Add an .ovpn file here."
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              horizontalAlignment: Text.AlignHCenter
+              wrapMode: Text.WordWrap
+            }
           }
         }
       }
