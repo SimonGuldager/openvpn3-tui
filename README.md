@@ -186,7 +186,11 @@ Direct edits to `~/.config/openvpn3-tui/theme.toml` are picked up live — no re
 
 ### Omarchy Integration
 
-For [Omarchy](https://omarchy.org/) users, theme integration is automatic:
+For [Omarchy](https://omarchy.org/) users, theme integration is automatic. Run
+[`scripts/setup-omarchy.sh`](scripts/setup-omarchy.sh) to automate this section
+along with building/installing the binary and registering the
+[bar widget](#omarchy-bar-widget) below — it's idempotent, so re-running it
+after an update is safe. Otherwise, do it by hand:
 
 1. Create the template file `~/.config/omarchy/themed/openvpn3-tui.toml.tpl`:
 
