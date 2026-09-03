@@ -50,7 +50,8 @@ Panel {
   readonly property string vpnGlyph: vpn.connected ? "󰦝" : "󰦞"
   readonly property string toggleHint: {
     if (!vpn.installed) return "openvpn3-tui not found"
-    if (vpn.connected) return "Disconnect"
+    if (vpn.disconnecting) return "Disconnecting"
+    if (vpn.sessionPresent || vpn.connecting || vpn.switchOn) return "Stop session"
     if (vpn.defaultProfile !== "") return "Connect to " + vpn.defaultProfile
     return "Pick a profile below"
   }
@@ -337,8 +338,11 @@ Panel {
                   visible: vpn.installed
                   enabled: vpn.canToggle
                   opacity: vpn.canToggle ? 1.0 : 0.45
-                  checked: vpn.connected
-                  busy: vpn.busy
+                  // This is a session power switch, not a tunnel-health light:
+                  // an auth-failed or reconnecting session stays on so it can
+                  // always be switched off. The shield still shows health.
+                  checked: vpn.switchOn
+                  busy: vpn.disconnecting
                   hasCursor: header.ringVisible
                   foreground: hero.foreground
                   onHovered: function(on) { if (on) header.focusHero() }

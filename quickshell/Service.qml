@@ -39,10 +39,19 @@ Item {
   property string pendingProfile: ""
   property string pendingAddName: ""
 
+  // A stop request may interrupt session-start before it returns. Keep that
+  // cancellation separate from a genuine connect failure, otherwise the
+  // killed connect process races the disconnect process and puts its error
+  // back into the panel.
+  property bool connectCancelled: false
+  property bool allowEmptyDisconnect: false
+
   readonly property var session: Model.primarySession(sessions)
-  readonly property bool reallyConnected: !!session && (session.state === "connected" || session.state === "connecting")
-  readonly property bool connected: desired === -1 ? reallyConnected : (desired === 1)
+  readonly property bool sessionPresent: !!session
+  readonly property bool connected: !!session && session.state === "connected"
+  readonly property bool switchOn: desired === -1 ? sessionPresent : (desired === 1)
   readonly property bool connecting: connectProcess.running || (!!session && session.state === "connecting")
+  readonly property bool disconnecting: disconnectProcess.running
   readonly property bool adding: addProcess.running
   readonly property bool busy: connectProcess.running || disconnectProcess.running || addProcess.running
   readonly property string statusText: Model.statusLine({ available: available, error: lastError }, session)
@@ -64,7 +73,8 @@ Item {
     if (profiles.length === 1) return String(profiles[0].name || "")
     return ""
   }
-  readonly property bool canToggle: installed && (connected || defaultProfile !== "")
+  readonly property bool canToggle: installed && !disconnecting
+    && (switchOn || sessionPresent || connectProcess.running || pendingProfile !== "" || defaultProfile !== "")
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
@@ -106,6 +116,7 @@ Item {
     actionMessageTimer.stop()
     actionErrorActive = false
     lastError = ""
+    connectCancelled = false
     desired = 1
     pendingProfile = name
     actionStatus = "Connecting to " + name + "…"
@@ -114,14 +125,21 @@ Item {
   }
 
   function disconnect(target) {
-    if (!installed || busy) return
+    if (!installed || disconnectProcess.running || addProcess.running) return
+    var cancelling = connectProcess.running
+    connectCancelled = cancelling
+    allowEmptyDisconnect = cancelling && !sessionPresent
     actionMessageTimer.stop()
     actionErrorActive = false
     actionStatus = ""
     lastError = ""
     desired = 0
+    pendingProfile = ""
     // No progress line here — the switch has already thrown and the hero has
     // already gone dim, so a "Disconnecting…" flash would only add noise.
+    // Stop session-start as well: it can otherwise keep waiting for web auth
+    // after the user has explicitly turned the session off.
+    if (cancelling) connectProcess.running = false
     var command = [binary, "disconnect"]
     var name = String(target || "").trim()
     if (name !== "") command.push(name)
@@ -145,8 +163,11 @@ Item {
   }
 
   function toggle() {
-    if (!installed || busy) return
-    if (connected) disconnect(defaultProfile)
+    if (!installed || disconnectProcess.running) return
+    // Session presence, not tunnel health, owns the power switch. Failed,
+    // paused, reconnecting and web-auth sessions must all remain stoppable.
+    if (sessionPresent || connectProcess.running || desired === 1)
+      disconnect(session ? String(session.path || "") : "")
     else if (defaultProfile !== "") connect(defaultProfile)
   }
 
@@ -156,7 +177,7 @@ Item {
     if (!profile) return
     var name = String(profile.name || "")
     if (name === "") return
-    if (profile.connected === true) disconnect(name)
+    if (profile.connected === true) disconnect(String(profile.sessionPath || name))
     else if (profile.valid !== false) connect(name)
   }
 
@@ -172,7 +193,7 @@ Item {
     sessions = parsed.sessions
     profiles = parsed.profiles
     // Reality caught up with the pending toggle — stop overriding it.
-    if (desired !== -1 && reallyConnected === (desired === 1)) {
+    if (desired !== -1 && sessionPresent === (desired === 1)) {
       desired = -1
       pendingProfile = ""
     }
@@ -280,7 +301,11 @@ Item {
     stdout: StdioCollector { id: connectOut; waitForEnd: true }
     stderr: StdioCollector { id: connectErr; waitForEnd: true }
     onExited: function(exitCode) {
-      root.failAction(exitCode, connectOut.text, connectErr.text)
+      if (root.connectCancelled) {
+        root.connectCancelled = false
+      } else {
+        root.failAction(exitCode, connectOut.text, connectErr.text)
+      }
       settleTimer.restart()
     }
   }
@@ -292,7 +317,10 @@ Item {
     stdout: StdioCollector { id: disconnectOut; waitForEnd: true }
     stderr: StdioCollector { id: disconnectErr; waitForEnd: true }
     onExited: function(exitCode) {
-      root.failAction(exitCode, disconnectOut.text, disconnectErr.text)
+      var output = String(disconnectErr.text || "") + " " + String(disconnectOut.text || "")
+      var emptyIsOkay = root.allowEmptyDisconnect && output.indexOf("no active sessions") !== -1
+      root.allowEmptyDisconnect = false
+      root.failAction(emptyIsOkay ? 0 : exitCode, disconnectOut.text, disconnectErr.text)
       settleTimer.restart()
     }
   }

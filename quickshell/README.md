@@ -12,8 +12,8 @@ a shield in the bar, one click to connect, live tunnel stats in the panel.
   pulsing while a session negotiates
 - Left click opens a keyboard-friendly panel; right click connects or
   disconnects straight away
-- Hero row with the profile name, live status, tunnel IPv4 pill, and an on/off
-  switch that throws the instant you click it
+- Hero row with the profile name, live status, tunnel IPv4 pill, and a session
+  power switch that can stop failed, reconnecting, or web-auth-wait sessions
 - `CONNECTION` section with status, device, IPv4/IPv6, remote, uptime, and
   bytes transferred, refreshed every two seconds while the panel is open
 - `PROFILES` section listing everything saved in `openvpn3-tui`, with
